@@ -31,16 +31,16 @@ public class KnowledgeBase {
             if (!empty) return;
 
             add("DB connection pool exhausted on inventory-service",
-                    "SERVICE: inventory-service | SYMPTOM: very slow responses that then turn into errors, database connection pool exhausted | EVIDENCE: average latency several seconds, about a third of requests failing | AFFECTED: order-service",
-                    "Pool of connections saturated by slow queries after a traffic spike", "RESTART_POD", "seed");
+                    "SERVICE: inventory-service | latency: very slow (over 6 seconds) | errors: almost every request fails | AFFECTED: order-service",
+                    "Database connection pool exhausted: requests wait several seconds and then fail", "RESTART_POD", "seed");
             add("CPU saturation on inventory-service",
-                    "SERVICE: inventory-service | SYMPTOM: slow responses but almost no errors, CPU saturated under load | EVIDENCE: average latency above one second, 0 percent errors | AFFECTED: order-service",
+                    "SERVICE: inventory-service | latency: slow (1 to 6 seconds) | errors: no errors | AFFECTED: order-service",
                     "Not enough replicas for the current traffic", "SCALE_UP", "seed");
             add("Slow payment gateway on payment-service",
-                    "SERVICE: payment-service | SYMPTOM: slow responses, threads blocked waiting for the external payment gateway | EVIDENCE: average latency several seconds, few errors | AFFECTED: order-service",
-                    "Threads blocked on the external gateway", "SCALE_UP", "seed");
+                    "SERVICE: payment-service | latency: slow (1 to 6 seconds) | errors: no errors | AFFECTED: order-service",
+                    "Threads blocked waiting for the external payment gateway", "SCALE_UP", "seed");
             add("Server errors after deploy on payment-service",
-                    "SERVICE: payment-service | SYMPTOM: most requests fail with HTTP 500 right after a release | EVIDENCE: error rate above 50 percent, fast failures | AFFECTED: order-service",
+                    "SERVICE: payment-service | latency: normal speed | errors: almost every request fails | AFFECTED: order-service",
                     "A bug shipped in the latest release", "RESTART_POD", "seed");
             System.out.println("SAGE knowledge base seeded with 4 cases");
         } catch (Exception e) {

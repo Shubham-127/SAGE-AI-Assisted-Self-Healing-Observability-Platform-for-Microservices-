@@ -39,4 +39,6 @@ public class Incident {
     public volatile double topSimilarity;
     public volatile List<String> precedents = List.of();
     public volatile String model;
+    public String signature;                  // short qualitative description used for the pgvector search
+    public volatile boolean agreesWithRule;   // true when the AI action equals the rule-based action
 }

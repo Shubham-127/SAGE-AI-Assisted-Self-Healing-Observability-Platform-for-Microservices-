@@ -38,7 +38,7 @@ public class AiAnalyzer {
         inc.model = modelName;
         try {
             // 1. RETRIEVAL: the evidence becomes the search query.
-            String query = "SERVICE: " + inc.rootService + " | " + String.join("; ", inc.evidence);
+            String query = inc.signature;
             List<KnowledgeBase.Match> matches = kb.search(query);
             KnowledgeBase.Match top = matches.isEmpty() ? null : matches.get(0);
             double sim = top == null ? 0.0 : top.score();
@@ -61,7 +61,8 @@ public class AiAnalyzer {
             // 3. VALIDATE: never trust the model's action blindly.
             String action = d.action() == null ? "" : d.action().trim().toUpperCase();
             boolean validAction = WHITELIST.contains(action);
-            if (!validAction) action = inc.suggestedAction;   // fall back to the simple rule
+            if (!validAction) action = inc.suggestedAction;
+            inc.agreesWithRule = validAction && action.equals(inc.suggestedAction);// fall back to the simple rule
 
             // 4. CONFIDENCE, computed by us: high only if the model agrees with the closest past fix.
             double confidence = (top != null && action.equals(top.action())) ? sim : Math.min(sim, 0.60);
@@ -72,12 +73,18 @@ public class AiAnalyzer {
             inc.aiConfidencePct = (int) Math.round(confidence * 100);
 
             // 5. THE SAFETY GATE.
+            // 5. THE SAFETY GATE.
             if (!validAction) {
                 inc.decision = "ESCALATE_TO_HUMAN";
                 inc.decisionReason = "The model proposed an action outside the whitelist, so the rule-based action is shown";
+            } else if (!inc.agreesWithRule) {
+                inc.decision = "ESCALATE_TO_HUMAN";
+                inc.decisionReason = "The AI proposed " + action + " but the detector's rule says " + inc.suggestedAction
+                        + ", so a human must decide";
             } else if (confidence >= CONFIDENCE_GATE) {
                 inc.decision = "AUTO_EXECUTE";
-                inc.decisionReason = action + " is whitelisted and confidence " + inc.aiConfidencePct + "% is at least 85%";
+                inc.decisionReason = action + " is whitelisted, agrees with the detector's rule, and confidence "
+                        + inc.aiConfidencePct + "% is at least 85%";
             } else {
                 inc.decision = "ESCALATE_TO_HUMAN";
                 inc.decisionReason = "Confidence " + inc.aiConfidencePct + "% is below 85%";
@@ -100,8 +107,9 @@ public class AiAnalyzer {
     // THE LEARNING LOOP: a resolved incident becomes a new case, unless we already knew it.
     public void learn(Incident inc) {
         try {
-            if (!"DONE".equals(inc.aiStatus) || inc.topSimilarity >= 0.92) return;
-            String text = "SERVICE: " + inc.rootService + " | " + String.join("; ", inc.evidence);
+            // Learn only when the AI agreed with the independent rule, and the pattern is genuinely new.
+            if (!"DONE".equals(inc.aiStatus) || !inc.agreesWithRule || inc.topSimilarity >= 0.92) return;
+            String text = inc.signature;
             kb.add("Learned: incident on " + inc.rootService, text, inc.aiRootCause, inc.aiAction, "learned from " + inc.id);
             System.out.println("SAGE learned from " + inc.id);
         } catch (Exception e) {

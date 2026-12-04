@@ -110,6 +110,14 @@ public class DetectorService {
         inc.status = "OPEN";
         inc.openedAt = Instant.now().toString();
         inc.aiStatus = "PENDING";
+        inc.suggestedAction = sn.errorPct() >= 50 ? "RESTART_POD" : "SCALE_UP";
+        String latencyClass = sn.avgMs() >= 6000 ? "very slow (over 6 seconds)"
+                : sn.avgMs() >= 1000 ? "slow (1 to 6 seconds)" : "normal speed";
+        String errorClass = sn.errorPct() >= 90 ? "almost every request fails"
+                : sn.errorPct() >= 50 ? "most requests fail"
+                : sn.errorPct() > 0 ? "some requests fail" : "no errors";
+        inc.signature = "SERVICE: " + root + " | latency: " + latencyClass + " | errors: " + errorClass
+                + " | AFFECTED: " + (affected.isEmpty() ? "none" : String.join(", ", affected));
         incidents.add(0, inc);
 
         aiPool.submit(() -> ai.analyze(inc));       // NEW: ask the AI, without waiting
