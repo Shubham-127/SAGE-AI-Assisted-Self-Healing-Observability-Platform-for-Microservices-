@@ -4,15 +4,13 @@ import com.sage.detector_service.model.Incident;
 import com.sage.detector_service.model.ServiceStats;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.*;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
 public class DetectorService {
 
-    // WHO CALLS WHOM. Order calls Inventory and Payment. This is how we tell cause from symptom.
     private static final Map<String, List<String>> DEPENDS_ON = new LinkedHashMap<>();
     private static final Map<String, Integer> PORTS = Map.of(
             "order-service", 8081, "inventory-service", 8080, "payment-service", 8082);
@@ -22,9 +20,6 @@ public class DetectorService {
         DEPENDS_ON.put("payment-service", List.of());
     }
 
-    // A culprit must stay the culprit for 10 seconds before we open an incident.
-    // Why: when Inventory is slow, Order shows errors FIRST (after 2s), and Inventory's own
-    // slow reading only arrives after 5-8s. Waiting avoids blaming Order by mistake.
     private static final long CONFIRM_MS = 10_000;
 
     private final Map<String, ServiceStats> stats = new ConcurrentHashMap<>();
@@ -32,16 +27,24 @@ public class DetectorService {
     private final List<Incident> incidents = new CopyOnWriteArrayList<>();
     private int counter = 0;
 
-    // A quick summary of one service's recent readings.
+    // NEW: the AI runs on its OWN thread, so a slow model never blocks detection.
+    private final AiAnalyzer ai;
+    private final ExecutorService aiPool = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "sage-ai");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public DetectorService(AiAnalyzer ai) {
+        this.ai = ai;
+    }
+
     private record Snap(int n, double avgMs, double errorPct, boolean anomalous) {}
 
-    // Called by the Kafka consumer for every note that arrives.
     public void record(String service, long responseTimeMs, boolean error) {
         stats.computeIfAbsent(service, k -> new ServiceStats()).add(responseTimeMs, error);
     }
 
-    // RULE: a service is "anomalous" if its recent average is 1 second or more,
-    // or at least half of its recent requests failed.
     private Snap snap(String service) {
         ServiceStats st = stats.get(service);
         List<ServiceStats.Event> r = (st == null) ? List.of() : st.recent();
@@ -51,7 +54,6 @@ public class DetectorService {
         return new Snap(r.size(), avg, err, avg >= 1000 || err >= 50);
     }
 
-    // Runs by itself every second: find the real culprit and manage incidents.
     @Scheduled(fixedDelay = 1000)
     public synchronized void analyze() {
         Set<String> anomalous = new HashSet<>();
@@ -59,8 +61,6 @@ public class DetectorService {
             if (snap(s).anomalous()) anomalous.add(s);
         }
 
-        // THE KEY IDEA: if a service is anomalous AND something it calls is also anomalous,
-        // it is only a symptom. A "root" is anomalous with NO broken dependency.
         Set<String> roots = new HashSet<>();
         for (String s : anomalous) {
             boolean dependencyBroken = DEPENDS_ON.get(s).stream().anyMatch(anomalous::contains);
@@ -68,7 +68,7 @@ public class DetectorService {
         }
 
         long now = System.currentTimeMillis();
-        rootSince.keySet().removeIf(s -> !roots.contains(s));   // forget services that are no longer culprits
+        rootSince.keySet().removeIf(s -> !roots.contains(s));
 
         for (String root : roots) {
             rootSince.putIfAbsent(root, now);
@@ -79,11 +79,11 @@ public class DetectorService {
             }
         }
 
-        // Close incidents whose culprit has recovered.
         for (Incident i : incidents) {
             if (i.status.equals("OPEN") && !roots.contains(i.rootService)) {
                 i.status = "RESOLVED";
                 i.resolvedAt = Instant.now().toString();
+                aiPool.submit(() -> ai.learn(i));   // NEW: the learning loop
             }
         }
     }
@@ -109,10 +109,12 @@ public class DetectorService {
         inc.suggestedAction = sn.errorPct() >= 50 ? "RESTART_POD" : "SCALE_UP";
         inc.status = "OPEN";
         inc.openedAt = Instant.now().toString();
-        incidents.add(0, inc);   // newest first
+        inc.aiStatus = "PENDING";
+        incidents.add(0, inc);
+
+        aiPool.submit(() -> ai.analyze(inc));       // NEW: ask the AI, without waiting
     }
 
-    // What the dashboard shows for each service.
     public List<Map<String, Object>> services() {
         List<Map<String, Object>> out = new ArrayList<>();
         for (String s : DEPENDS_ON.keySet()) {
